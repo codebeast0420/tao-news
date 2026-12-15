@@ -1,0 +1,11 @@
+{
+  "dependencies": {
+    "@types/ws": "^8.18.2",
+    "discord-gateways": "^1.0.2",
+    "ws": "^8.23.2"
+  },
+  "devDependencies": {
+    "dotenv": "^18.0.10",
+    "tsx": "^4.23.16"
+  }
+}
