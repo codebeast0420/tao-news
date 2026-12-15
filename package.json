@@ -4,6 +4,9 @@
     "discord-gateways": "^1.0.2",
     "ws": "^8.23.2"
   },
+  "scripts": {
+    "start": "tsx index.ts"
+  },
   "devDependencies": {
     "dotenv": "^18.0.10",
     "tsx": "^4.23.16"
