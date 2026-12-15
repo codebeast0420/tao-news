@@ -6,7 +6,10 @@ if (!token) {
   throw new Error("Missing auth in .env");
 }
 
-const eventsUrl = "https://phantom.whalesong.space/api/discord/events";
+const eventUrls = [
+  "https://phantom.whalesong.space/api/discord/events",
+  "https://taok.snowmountain.tech/events",
+];
 const watched = new Set(["taokttt", "consttt", "sm4rtdev"]);
 const typingUsers = new Set(["taokttt", "taokkk", "sm4rtdev"]);
 const usernames = new Map<string, string>();
@@ -18,9 +21,9 @@ function subnetFromName(channelName: string, channelId: string): number | null {
   return Number(match[0]);
 }
 
-async function postEvent(body: Record<string, unknown>) {
+async function postEventTo(url: string, body: Record<string, unknown>) {
   for (let attempt = 0; attempt < 3; attempt++) {
-    const response = await fetch(eventsUrl, {
+    const response = await fetch(url, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -36,12 +39,16 @@ async function postEvent(body: Record<string, unknown>) {
 
     if (!response.ok) {
       const error = await response.text();
-      console.error(`event post failed ${response.status}: ${error}`);
+      console.error(`event post failed ${response.status} ${url}: ${error}`);
     }
     return;
   }
 
-  console.error("event post failed 429: still over the rate limit");
+  console.error(`event post failed 429 ${url}: still over the rate limit`);
+}
+
+async function postEvent(body: Record<string, unknown>) {
+  await Promise.all(eventUrls.map((url) => postEventTo(url, body)));
 }
 
 const client = new DiscordClient(token);
