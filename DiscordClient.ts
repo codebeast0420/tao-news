@@ -61,23 +61,68 @@ export function startDiscord(token: string) {
 		});
 	}
 
+	// Discord rejects a gateway message over 4096 bytes (close 4002) and allows 120 sends a minute, so the
+	// channel subscriptions go out in pieces of at most MAX_SUBSCRIBE_BYTES, at most one every SEND_GAP_MS.
+	const MAX_SUBSCRIBE_BYTES = 3500;
+	const SEND_GAP_MS = 600;
+	const queue: unknown[] = [];
+	let queueTimer: ReturnType<typeof setTimeout> | undefined;
+	const pendingGuilds = new Set<string>();
+	let subscribeTimer: ReturnType<typeof setTimeout> | undefined;
+
+	function drain() {
+		queueTimer = undefined;
+		if (socket?.readyState !== WebSocket.OPEN) { queue.length = 0; return; }
+		const next = queue.shift();
+		if (next === undefined) return;
+		send(next);
+		queueTimer = setTimeout(drain, SEND_GAP_MS);
+	}
+
+	function enqueue(payload: unknown) {
+		queue.push(payload);
+		if (!queueTimer) drain();
+	}
+
+	function subscribePayload(guildId: string, channelIds: string[]) {
+		const channels: Record<string, number[][]> = {};
+		for (const channelId of channelIds) channels[channelId] = [[0, 99]];
+		return { op: 14, d: { guild_id: guildId, typing: true, activities: false, threads: true, channels } };
+	}
+
+	function sendSubscriptions(guildId: string) {
+		const channels = [...(guildChannels.get(guildId) ?? [])];
+		if (channels.length === 0) return;
+		let piece: string[] = [];
+		let pieces = 0;
+		for (const channelId of channels) {
+			if (piece.length && JSON.stringify(subscribePayload(guildId, [...piece, channelId])).length > MAX_SUBSCRIBE_BYTES) {
+				enqueue(subscribePayload(guildId, piece));
+				pieces++;
+				piece = [];
+			}
+			piece.push(channelId);
+		}
+		enqueue(subscribePayload(guildId, piece));
+		pieces++;
+		if (pieces > 1) console.error(`discord: guild ${guildId}: ${channels.length} channels subscribed in ${pieces} pieces`);
+	}
+
+	/** Collects guilds for a second (GUILD_CREATE comes in bursts), then subscribes each. */
 	function subscribeTyping(guildId: string) {
-		const channels = guildChannels.get(guildId);
-		if (!channels || channels.size === 0) return;
+		pendingGuilds.add(guildId);
+		if (subscribeTimer) return;
+		subscribeTimer = setTimeout(() => {
+			subscribeTimer = undefined;
+			const guilds = [...pendingGuilds];
+			pendingGuilds.clear();
+			for (const id of guilds) sendSubscriptions(id);
+		}, 1000);
+	}
 
-		const channelRanges: Record<string, number[][]> = {};
-		for (const channelId of channels) channelRanges[channelId] = [[0, 99]];
-
-		send({
-			op: 14,
-			d: {
-				guild_id: guildId,
-				typing: true,
-				activities: false,
-				threads: true,
-				channels: channelRanges,
-			},
-		});
+	/** After a resume or a new session, subscriptions may be gone: send them all again. */
+	function resubscribeAll() {
+		for (const guildId of guildChannels.keys()) subscribeTyping(guildId);
 	}
 
 	function trackChannels(guildId: string | undefined, channelIds: string[]) {
@@ -164,6 +209,10 @@ export function startDiscord(token: string) {
 		switch (eventName) {
 			case "READY":
 				sessionId = data.session_id;
+				resubscribeAll();
+				break;
+			case "RESUMED":
+				resubscribeAll();
 				break;
 			case "GUILD_CREATE":
 				rememberChannels(data.channels);
@@ -204,7 +253,8 @@ export function startDiscord(token: string) {
 	function connect() {
 		const current = ++generation;
 		if (heartbeatTimer) clearInterval(heartbeatTimer);
-		guildChannels.clear();
+		queue.length = 0;
+		if (queueTimer) { clearTimeout(queueTimer); queueTimer = undefined; }
 
 		socket = new WebSocket(GATEWAY);
 		// Discord closes gateway connections from time to time; without this the relay goes silent while looking "online".
