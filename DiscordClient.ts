@@ -87,14 +87,25 @@ export function startDiscord(token: string) {
 		if (!queueTimer) drain();
 	}
 
-	// Discord rejects both the old op 14 lazy request and op 37 (bulk subscriptions) from this client with
-	// close 4002, whatever the size, and every subscription ever sent was rejected. Typing events arrive without
-	// them, so they are off. Set to false to try again; a 4002 right after an op 37 switches them back off.
-	let subscriptionsOff = true;
+	// Typing events need an op 14 subscription with typing: true, and one per guild turns typing on for the whole
+	// guild for the session (a resume keeps it). The first, small one for a guild is accepted; the later ones that
+	// listed more and more channels were rejected with close 4002. So each guild gets one, with one channel, once
+	// per session (typingGuilds). A guild whose subscription is rejected is not retried; after 2 rejections in a
+	// session subscriptions stop until the next session.
+	let subscriptionsOff = false;
+	const typingGuilds = new Set<string>();
+	let rejected = 0;
+
+	function subscribeGuild(guildId: string | undefined, channelId: string | undefined) {
+		if (!guildId || subscriptionsOff || typingGuilds.has(guildId)) return;
+		typingGuilds.add(guildId);
+		enqueue(subscribePayload(guildId, channelId ? [channelId] : []));
+		console.error(`discord: typing subscription sent for guild ${guildId}`);
+	}
 	function subscribePayload(guildId: string, channelIds: string[]) {
 		const channels: Record<string, number[][]> = {};
 		for (const channelId of channelIds) channels[channelId] = [[0, 99]];
-		return { op: 37, d: { subscriptions: { [guildId]: { typing: true, activities: false, threads: true, channels } } } };
+		return { op: 14, d: { guild_id: guildId, typing: true, activities: false, threads: true, channels } };
 	}
 
 	function sendSubscriptions(guildId: string) {
@@ -113,7 +124,7 @@ export function startDiscord(token: string) {
 		}
 		enqueue(subscribePayload(guildId, piece));
 		pieces++;
-		if (pieces > 1) console.error(`discord: guild ${guildId}: ${channels.length} channels subscribed in ${pieces} pieces`);
+		console.error(`discord: guild ${guildId}: ${channels.length} channels subscribed in ${pieces} piece(s)`);
 	}
 
 	/** Collects guilds for a second (GUILD_CREATE comes in bursts), then subscribes each. */
@@ -133,7 +144,7 @@ export function startDiscord(token: string) {
 		for (const guildId of guildChannels.keys()) subscribeTyping(guildId);
 	}
 
-	function trackChannels(guildId: string | undefined, channelIds: string[]) {
+	function trackChannels(guildId: string | undefined, channelIds: string[], subscribe = true) {
 		if (!guildId) return;
 		let channels = guildChannels.get(guildId);
 		if (!channels) {
@@ -147,7 +158,7 @@ export function startDiscord(token: string) {
 			channels.add(channelId);
 			changed = true;
 		}
-		if (changed) subscribeTyping(guildId);
+		if (changed && subscribe) subscribeTyping(guildId);
 	}
 
 	function textChannelIds(guild: any): string[] {
@@ -217,11 +228,20 @@ export function startDiscord(token: string) {
 		switch (eventName) {
 			case "READY":
 				sessionId = data.session_id;
+				// A new session has no subscriptions: subscribe each guild again, with its first text channel.
+				typingGuilds.clear();
+				rejected = 0;
+				subscriptionsOff = false;
+				for (const guild of Array.isArray(data.guilds) ? data.guilds : []) {
+					rememberChannels(guild?.channels);
+					subscribeGuild(guild?.id, textChannelIds(guild)[0]);
+				}
 				break;
 			case "GUILD_CREATE":
 				rememberChannels(data.channels);
 				rememberChannels(data.threads);
-				trackChannels(data.id, textChannelIds(data));
+				trackChannels(data.id, textChannelIds(data), false);
+				subscribeGuild(data.id, textChannelIds(data)[0]);
 				break;
 			case "CHANNEL_CREATE":
 			case "CHANNEL_UPDATE":
@@ -233,7 +253,8 @@ export function startDiscord(token: string) {
 				rememberChannels(data.threads);
 				break;
 			case "MESSAGE_CREATE":
-				trackChannels(data.guild_id, [data.channel_id]);
+				trackChannels(data.guild_id, [data.channel_id], false);
+				subscribeGuild(data.guild_id, data.channel_id);
 				emit("messageCreate", data);
 				break;
 			case "MESSAGE_UPDATE":
@@ -267,9 +288,10 @@ export function startDiscord(token: string) {
 			console.error(`discord: connection closed (${code}${String(reason) ? ` ${String(reason)}` : ""}), last sent: ${lastSent}, reconnecting`);
 			// 4007 invalid seq, 4009 session timed out: a resume would fail, start a new session.
 			if (code === 4007 || code === 4009) { sessionId = null; seq = null; }
-			if (code === 4002 && lastSent.startsWith("op 37")) {
-				subscriptionsOff = true;
-				console.error("discord: op 37 subscriptions rejected too; subscriptions switched off");
+			if (code === 4002 && lastSent.startsWith("op 14")) {
+				rejected++;
+				if (rejected >= 2) subscriptionsOff = true;
+				console.error(`discord: typing subscription rejected (${rejected} this session)${subscriptionsOff ? "; subscriptions stopped until the next session" : ""}`);
 			}
 			// 4004 bad token: retry slowly instead of hammering the gateway.
 			reconnect(current, code === 4004 ? 60_000 : 5_000);
