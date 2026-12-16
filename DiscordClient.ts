@@ -155,9 +155,8 @@ export function startDiscord(token: string) {
 
 		setTimeout(() => {
 			if (current !== generation || ack) return;
-			active.close();
-			if (heartbeatTimer) clearInterval(heartbeatTimer);
-			connect();
+			console.error("discord: no heartbeat ack, reconnecting");
+			reconnect(current, 1000);
 		}, 5000);
 	}
 
@@ -193,12 +192,34 @@ export function startDiscord(token: string) {
 		}
 	}
 
+	/** Drops the current connection (once per generation) and connects again after `delay` ms. */
+	function reconnect(current: number, delay: number) {
+		if (current !== generation) return;
+		generation++; // later events of the old socket are ignored
+		if (heartbeatTimer) clearInterval(heartbeatTimer);
+		try { socket?.terminate(); } catch {}
+		setTimeout(connect, delay);
+	}
+
 	function connect() {
 		const current = ++generation;
 		if (heartbeatTimer) clearInterval(heartbeatTimer);
 		guildChannels.clear();
 
 		socket = new WebSocket(GATEWAY);
+		// Discord closes gateway connections from time to time; without this the relay goes silent while looking "online".
+		socket.on("close", (code, reason) => {
+			if (current !== generation) return;
+			console.error(`discord: connection closed (${code}${String(reason) ? ` ${String(reason)}` : ""}), reconnecting`);
+			// 4007 invalid seq, 4009 session timed out: a resume would fail, start a new session.
+			if (code === 4007 || code === 4009) { sessionId = null; seq = null; }
+			// 4004 bad token: retry slowly instead of hammering the gateway.
+			reconnect(current, code === 4004 ? 60_000 : 5_000);
+		});
+		socket.on("error", (error) => {
+			console.error(`discord: socket error: ${error.message}`);
+			// a "close" event follows and reconnects
+		});
 		socket.on("message", (data) => {
 			if (current !== generation) return;
 
@@ -208,6 +229,10 @@ export function startDiscord(token: string) {
 
 			if (op === 1) {
 				heartbeat(current);
+			} else if (op === 7) {
+				console.error("discord: gateway asked to reconnect");
+				reconnect(current, 1000);
+				return;
 			} else if (op === 9) {
 				if (d !== true) {
 					sessionId = null;
