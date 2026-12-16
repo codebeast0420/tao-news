@@ -1,5 +1,5 @@
 import "dotenv/config";
-import { DiscordClient } from "./DiscordClient";
+import { startDiscord } from "./DiscordClient";
 
 const token = process.env.auth;
 if (!token) {
@@ -11,7 +11,7 @@ const eventUrls = [
   "https://taok.snowmountain.tech/events",
 ];
 const watched = new Set(["taokttt", "consttt", "sm4rtdev"]);
-const typingUsers = new Set(["taokttt", "taokkk", "sm4rtdev"]);
+const typingUsers = new Set(["taokttt", "consttt", "sm4rtdev"]);
 const usernames = new Map<string, string>();
 
 function subnetFromName(channelName: string, channelId: string): number | null {
@@ -51,7 +51,7 @@ async function postEvent(body: Record<string, unknown>) {
   await Promise.all(eventUrls.map((url) => postEventTo(url, body)));
 }
 
-const client = new DiscordClient(token);
+const discord = startDiscord(token);
 
 async function onMessage(message: any) {
   const username = message.author?.username;
@@ -60,7 +60,7 @@ async function onMessage(message: any) {
   if (!watched.has(username)) return;
 
   const channelId = String(message.channel_id);
-  const channelName = await client.channelName(channelId);
+  const channelName = await discord.channelName(channelId);
   const named = channelName !== channelId;
   const text = String(message.content ?? "").slice(0, 4000);
 
@@ -78,14 +78,14 @@ async function onMessage(message: any) {
   });
 }
 
-client.on("messageCreate", onMessage);
-client.on("messageUpdate", onMessage);
-client.on("typingStart", async (data) => {
+discord.on("messageCreate", onMessage);
+discord.on("messageUpdate", onMessage);
+discord.on("typingStart", async (data) => {
   const username = data.member?.user?.username ?? usernames.get(data.user_id);
   if (!typingUsers.has(username)) return;
 
   const channelId = String(data.channel_id);
-  const channelName = await client.channelName(channelId);
+  const channelName = await discord.channelName(channelId);
   const named = channelName !== channelId;
 
   console.log(`ALERT: ${username} is typing in #${channelName}`);
@@ -98,4 +98,4 @@ client.on("typingStart", async (data) => {
     user_name: username,
   });
 });
-client.connect();
+discord.connect();
