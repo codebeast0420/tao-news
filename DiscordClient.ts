@@ -30,9 +30,12 @@ export function startDiscord(token: string) {
 		listeners[event].push(listener);
 	}
 
+	let lastSent = "";
 	function send(payload: unknown) {
 		if (socket?.readyState === WebSocket.OPEN) {
-			socket.send(JSON.stringify(payload));
+			const text = JSON.stringify(payload);
+			lastSent = `op ${(payload as { op?: number }).op} · ${text.length} bytes`;
+			socket.send(text);
 		}
 	}
 
@@ -84,13 +87,18 @@ export function startDiscord(token: string) {
 		if (!queueTimer) drain();
 	}
 
+	// Discord rejects both the old op 14 lazy request and op 37 (bulk subscriptions) from this client with
+	// close 4002, whatever the size, and every subscription ever sent was rejected. Typing events arrive without
+	// them, so they are off. Set to false to try again; a 4002 right after an op 37 switches them back off.
+	let subscriptionsOff = true;
 	function subscribePayload(guildId: string, channelIds: string[]) {
 		const channels: Record<string, number[][]> = {};
 		for (const channelId of channelIds) channels[channelId] = [[0, 99]];
-		return { op: 14, d: { guild_id: guildId, typing: true, activities: false, threads: true, channels } };
+		return { op: 37, d: { subscriptions: { [guildId]: { typing: true, activities: false, threads: true, channels } } } };
 	}
 
 	function sendSubscriptions(guildId: string) {
+		if (subscriptionsOff) return;
 		const channels = [...(guildChannels.get(guildId) ?? [])];
 		if (channels.length === 0) return;
 		let piece: string[] = [];
@@ -209,10 +217,6 @@ export function startDiscord(token: string) {
 		switch (eventName) {
 			case "READY":
 				sessionId = data.session_id;
-				resubscribeAll();
-				break;
-			case "RESUMED":
-				resubscribeAll();
 				break;
 			case "GUILD_CREATE":
 				rememberChannels(data.channels);
@@ -260,9 +264,13 @@ export function startDiscord(token: string) {
 		// Discord closes gateway connections from time to time; without this the relay goes silent while looking "online".
 		socket.on("close", (code, reason) => {
 			if (current !== generation) return;
-			console.error(`discord: connection closed (${code}${String(reason) ? ` ${String(reason)}` : ""}), reconnecting`);
+			console.error(`discord: connection closed (${code}${String(reason) ? ` ${String(reason)}` : ""}), last sent: ${lastSent}, reconnecting`);
 			// 4007 invalid seq, 4009 session timed out: a resume would fail, start a new session.
 			if (code === 4007 || code === 4009) { sessionId = null; seq = null; }
+			if (code === 4002 && lastSent.startsWith("op 37")) {
+				subscriptionsOff = true;
+				console.error("discord: op 37 subscriptions rejected too; subscriptions switched off");
+			}
 			// 4004 bad token: retry slowly instead of hammering the gateway.
 			reconnect(current, code === 4004 ? 60_000 : 5_000);
 		});
