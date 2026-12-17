@@ -72,7 +72,10 @@ const where = (channelName: string, channelId: string) => {
 
 const discord = startDiscord(token);
 
-async function onMessage(message: any) {
+async function onMessage(message: any, update = false) {
+  // An update without text (link preview / embed refresh), or whose edit time is missing or over 10 minutes old
+  // (a refresh of a message edited long ago), is not a new edit: skip it.
+  if (update && (message.content === undefined || !(Date.now() - Date.parse(message.edited_timestamp ?? "") < 600_000))) return;
   const username = message.author?.username;
   const userId = message.author?.id;
   if (userId && username) usernames.set(userId, username);
@@ -82,19 +85,22 @@ async function onMessage(message: any) {
   const channelName = await discord.channelName(channelId);
   const text = String(message.content ?? "").slice(0, 4000);
 
-  console.log(`#${channelName} ${username}: ${text}`);
+  console.log(`#${channelName} ${username}${update ? " (edit)" : ""}: ${text}`);
   const id = String(message.id);
   if (tgTexts.get(id) !== text) {
-    const edited = tgTexts.has(id);
+    const edited = update || tgTexts.has(id);
+    // Edited, but posted before the relay saw it: say when it was first posted, so it is not taken for a new message.
+    const posted = Date.parse(message.timestamp ?? "");
+    const old = update && !tgTexts.has(id) && Number.isFinite(posted) ? ` an old message (posted ${new Date(posted).toISOString().slice(0, 16).replace("T", " ")} UTC)` : "";
     tgTexts.set(id, text);
     if (tgTexts.size > 500) tgTexts.delete(tgTexts.keys().next().value as string);
     tgTypingAt.delete(`${username}:${channelId}`); // the next typing in this channel alerts again
-    tg(`${edited ? "✏️" : "💬"} <b>${html(username)}</b> ${edited ? "edited" : "in"} ${where(channelName, channelId)}\n${html(text.slice(0, 3500)) || "<i>(no text)</i>"}`);
+    tg(`${edited ? "✏️" : "💬"} <b>${html(username)}</b> ${edited ? `edited${old} in` : "in"} ${where(channelName, channelId)}\n${html(text.slice(0, 3500)) || "<i>(no text)</i>"}`);
   }
 }
 
-discord.on("messageCreate", onMessage);
-discord.on("messageUpdate", onMessage);
+discord.on("messageCreate", (m) => onMessage(m));
+discord.on("messageUpdate", (m) => onMessage(m, true));
 discord.on("typingStart", async (data) => {
   const username = data.member?.user?.username ?? usernames.get(data.user_id);
   if (!typingUsers.has(username)) return;
