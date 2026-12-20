@@ -92,12 +92,15 @@ export function startDiscord(token: string) {
 	// listed more and more channels were rejected with close 4002. So each guild gets one, with one channel, once
 	// per session (typingGuilds). A guild whose subscription is rejected is not retried; after 2 rejections in a
 	// session subscriptions stop until the next session.
+	// Off since 2026-12-20: from Dec 19 Discord revoked every user token seconds after this op 14 subscription
+	// (4003 then 4004, four tokens from two accounts), so no op 14 is sent and typing alerts stop; messages still arrive.
+	const TYPING_SUBSCRIPTIONS = false;
 	let subscriptionsOff = false;
 	const typingGuilds = new Set<string>();
 	let rejected = 0;
 
 	function subscribeGuild(guildId: string | undefined, channelId: string | undefined) {
-		if (!guildId || subscriptionsOff || typingGuilds.has(guildId)) return;
+		if (!TYPING_SUBSCRIPTIONS || !guildId || subscriptionsOff || typingGuilds.has(guildId)) return;
 		typingGuilds.add(guildId);
 		enqueue(subscribePayload(guildId, channelId ? [channelId] : []));
 		console.error(`discord: typing subscription sent for guild ${guildId}`);
@@ -109,7 +112,7 @@ export function startDiscord(token: string) {
 	}
 
 	function sendSubscriptions(guildId: string) {
-		if (subscriptionsOff) return;
+		if (!TYPING_SUBSCRIPTIONS || subscriptionsOff) return;
 		const channels = [...(guildChannels.get(guildId) ?? [])];
 		if (channels.length === 0) return;
 		let piece: string[] = [];
