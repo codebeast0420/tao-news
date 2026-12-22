@@ -1,9 +1,15 @@
 import "dotenv/config";
 import { startDiscord } from "./DiscordClient";
+import { startGateway } from "./GatewayClient";
 
+// Source: the Bittensor Subnet Discord Gateway when GATEWAY_SEED (an sr25519 key with >= 0.1 TAO; the relay gets and
+// renews its own 30-day read token) or GATEWAY_TOKEN (an sgwr_... read token) is set; otherwise a Discord user token (auth).
+const gatewaySeed = process.env.GATEWAY_SEED?.trim();
+const gatewayToken = process.env.GATEWAY_TOKEN?.trim();
+const useGateway = !!(gatewaySeed || gatewayToken);
 const token = process.env.auth;
-if (!token) {
-  throw new Error("Missing auth in .env");
+if (!useGateway && !token) {
+  throw new Error("Set GATEWAY_SEED or GATEWAY_TOKEN (Bittensor Discord gateway), or auth (Discord user token), in .env");
 }
 
 const watched = new Set(["taokttt", "consttt", "sm4rtdev"]);
@@ -70,7 +76,8 @@ const where = (channelName: string, channelId: string) => {
   return `#${html(channelName)}${subnet != null ? ` (SN${subnet})` : ""}`;
 };
 
-const discord = startDiscord(token);
+const discord = useGateway ? startGateway({ seed: gatewaySeed, token: gatewayToken }) : startDiscord(token!);
+console.error(`source: ${useGateway ? "Bittensor Discord gateway (no typing events)" : "Discord user token"}`);
 
 async function onMessage(message: any, update = false) {
   // An update without text (link preview / embed refresh), or whose edit time is missing or over 10 minutes old

@@ -6,3 +6,4 @@ logs/
 dist/
 .DS_Store
 Thumbs.db
+.gateway-token.json
