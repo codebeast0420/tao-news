@@ -219,6 +219,7 @@ export function startGateway(options: { token?: string; seed?: string }) {
 	}
 
 	async function connect() {
+		setInterval(() => {}, 3_600_000); // stay up (pm2 would restart a process that runs out of work)
 		await cryptoWaitReady();
 		if (!options.token) loadCachedToken();
 		for (;;) {
@@ -227,9 +228,11 @@ export function startGateway(options: { token?: string; seed?: string }) {
 				console.error(`gateway: ${health.status}, discord ${health.discord_connected ? "connected" : "DISCONNECTED"}, ${health.resolved_channels} channels resolved`);
 				const data = await getJson("/v1/channels");
 				const list = ((Array.isArray(data) ? data : data.channels) ?? []) as Channel[];
-				const readable = list.filter((c) => c?.channel_id && (c.visibility ?? "public") === "public" && (c.type == null || c.type === 0 || c.type === 5));
+				// The list holds what this token may read (visibility "pleb" / "everyone"); a channel that still refuses (403) is dropped by its stream.
+				const readable = list.filter((c) => c?.channel_id && c.visibility !== "private" && (c.type == null || c.type === 0 || c.type === 5));
 				for (const c of list) if (c?.channel_id) channels.set(c.channel_id, c);
-				console.error(`gateway: streaming ${readable.length} public channels (connects spaced ${REQUEST_GAP_MS / 1000}s apart)`);
+				if (!readable.length) throw new Error(`no readable channels in a list of ${list.length}`);
+				console.error(`gateway: streaming ${readable.length} channels (connects spaced ${REQUEST_GAP_MS / 1000}s apart)`);
 				for (const c of readable) void stream(c);
 				return;
 			} catch (error) {
