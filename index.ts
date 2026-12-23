@@ -12,8 +12,8 @@ if (!useGateway && !token) {
   throw new Error("Set GATEWAY_SEED or GATEWAY_TOKEN (Bittensor Discord gateway), or auth (Discord user token), in .env");
 }
 
-const watched = new Set(["taokttt", "consttt", "sm4rtdev"]);
-const typingUsers = new Set(["taokttt", "consttt", "sm4rtdev"]);
+const watched = new Set(["consttt", "sm4rtdev"]);
+const typingUsers = new Set(["consttt", "sm4rtdev"]);
 const usernames = new Map<string, string>();
 
 function subnetFromName(channelName: string, channelId: string): number | null {
